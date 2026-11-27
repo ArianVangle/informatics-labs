@@ -33,10 +33,8 @@ struct HashNode {
     std::unique_ptr<HashNode> next;
 };
 
-
 template <typename TKey, typename TValue>
 using Buckets = DynamicArray<std::unique_ptr<HashNode<TKey, TValue>>>;
-
 
 template <typename TKey, typename TValue>
 class HashEnumerator : public IEnumerator<TKey> {
@@ -72,14 +70,13 @@ private:
     const HashNode<TKey, TValue>* current_ = nullptr;
 };
 
-
-
 template <typename TKey, typename TValue>
 class HashTable : public IDictionary<TKey, TValue>, public IEnumerable<TKey> {
     using Node = HashNode<TKey, TValue>;
 
 public:
-    explicit HashTable(size_t bucketCount = 8) : buckets_(MakeBuckets(bucketCount)) {}
+    explicit HashTable(size_t bucketCount = 8)
+        : buckets_(MakeBuckets(bucketCount)), minBucketCount_(bucketCount) {}
 
     size_t GetCount() const override { return count_; }
 
@@ -112,8 +109,14 @@ public:
         std::unique_ptr<Node>* link = &buckets_[IndexOf(key)];
         while (*link != nullptr) {
             if ((*link)->key == key) {
-                *link = std::move((*link)->next);
+                std::unique_ptr<Node> removed = std::move(*link);
+                *link = std::move(removed->next);
                 --count_;
+
+                const size_t bucketCount = GetBucketCount();
+                if (bucketCount > minBucketCount_ && count_ <= bucketCount / 4) {
+                    Rehash(bucketCount / 2);
+                }
                 return;
             }
             link = &(*link)->next;
@@ -134,7 +137,9 @@ private:
         return buckets;
     }
 
-    size_t IndexOf(const TKey& key) const { return HashOf(key) % buckets_.GetLength(); }
+    size_t IndexOf(const TKey& key) const {
+        return HashOf(key) % buckets_.GetLength();
+    }
 
     Node* FindNode(const TKey& key) const {
         for (Node* node = buckets_[IndexOf(key)].get(); node != nullptr; node = node->next.get()) {
@@ -146,8 +151,10 @@ private:
     }
 
     void Rehash(size_t bucketCount) {
+        Buckets<TKey, TValue> newBuckets = MakeBuckets(bucketCount);
         Buckets<TKey, TValue> old = std::move(buckets_);
-        buckets_ = MakeBuckets(bucketCount);
+        buckets_ = std::move(newBuckets);
+
         for (size_t i = 0; i < old.GetLength(); ++i) {
             std::unique_ptr<Node> node = std::move(old[i]);
             while (node != nullptr) {
@@ -161,5 +168,6 @@ private:
     }
 
     Buckets<TKey, TValue> buckets_;
+    size_t minBucketCount_;
     size_t count_ = 0;
 };

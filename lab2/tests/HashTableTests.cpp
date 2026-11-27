@@ -76,6 +76,32 @@ void TestEnumerator() {
     assert(it->MoveNext());
 }
 
+void TestShrink() {
+    HashTable<int, int> table(8);
+    for (int key = 0; key < 7; ++key) {
+        table.Add(key, key * 10);
+    }
+    assert(table.GetBucketCount() == 16);
+
+    table.Remove(0);
+    table.Remove(1);
+    assert(table.GetCount() == 5);
+    assert(table.GetBucketCount() == 16);
+
+    table.Remove(2);
+    assert(table.GetCount() == 4);
+    assert(table.GetBucketCount() == 8);
+    for (int key = 3; key < 7; ++key) {
+        assert(table.Get(key) == key * 10);
+    }
+
+    for (int key = 3; key < 7; ++key) {
+        table.Remove(key);
+    }
+    assert(table.GetCount() == 0);
+    assert(table.GetBucketCount() == 8);
+}
+
 }
 
 void RunHashTableTests() {
@@ -85,4 +111,5 @@ void RunHashTableTests() {
     RunTest("хеш-таблица: 2000 ключей", TestManyKeys);
     RunTest("перестройка при заполнении больше 0,75", TestRehash);
     RunTest("перечислитель хеш-таблицы", TestEnumerator);
+    RunTest("сжатие хеш-таблицы после удаления", TestShrink);
 }
