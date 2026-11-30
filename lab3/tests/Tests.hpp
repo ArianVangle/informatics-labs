@@ -30,5 +30,6 @@ std::string ErrorOf(Func func) {
 void RunGraphTests();
 void RunComponentsTests();
 void RunSpanningTests();
+void RunTopologyTests();
 
 void RunAllTests();

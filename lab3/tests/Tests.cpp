@@ -17,5 +17,6 @@ void RunAllTests() {
     RunGraphTests();
     RunComponentsTests();
     RunSpanningTests();
+    RunTopologyTests();
     std::cout << "\nВсе тесты пройдены: " << testsPassed << std::endl;
 }

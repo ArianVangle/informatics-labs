@@ -21,6 +21,8 @@ namespace {
 const int kDrawLimit = 60;
 const size_t kWeightLimit = 150;
 const size_t kShowLimit = 2000;
+const int kRandomTopology = 0;
+const GraphTopology kTopologies[] = {GraphTopology::kPath, GraphTopology::kCycle, GraphTopology::kGrid};
 
 wxString ToWx(const std::string& text) { return wxString::FromUTF8(text); }
 
@@ -202,10 +204,25 @@ private:
         column->Add(fileRow, 0, wxBOTTOM, 8);
 
         auto* generateBox = new wxStaticBoxSizer(wxVERTICAL, parent, L"Генерация");
+        auto* topologyRow = new wxBoxSizer(wxHORIZONTAL);
+        topology_ = AddChoice(parent, topologyRow, L"топология");
+        topology_->Append(L"случайный граф");
+        topology_->Append(L"цепочка");
+        topology_->Append(L"цикл");
+        topology_->Append(L"прямоугольная решётка");
+        topology_->SetSelection(kRandomTopology);
+        topology_->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) { UpdateTopologyInputs(); });
+        generateBox->Add(topologyRow);
+
         auto* sizeRow = new wxBoxSizer(wxHORIZONTAL);
         vertices_ = AddSpin(parent, sizeRow, L"вершин", 12, 0, 100000);
         edges_ = AddSpin(parent, sizeRow, L"ребер", 18, 0, 200000);
-        generateBox->Add(sizeRow);
+        generateBox->Add(sizeRow, 0, wxTOP, 4);
+        auto* gridRow = new wxBoxSizer(wxHORIZONTAL);
+        rows_ = AddSpin(parent, gridRow, L"строк", 3, 1, 300);
+        columns_ = AddSpin(parent, gridRow, L"столбцов", 4, 1, 300);
+        generateBox->Add(gridRow, 0, wxTOP, 4);
+        UpdateTopologyInputs();
         auto* weightRow = new wxBoxSizer(wxHORIZONTAL);
         minWeight_ = AddSpin(parent, weightRow, L"вес от", 1, -1000000, 1000000);
         maxWeight_ = AddSpin(parent, weightRow, L"до", 20, -1000000, 1000000);
@@ -326,13 +343,34 @@ private:
         Build();
     }
 
+    void UpdateTopologyInputs() {
+        int selection = topology_->GetSelection();
+        bool random = selection == kRandomTopology;
+        bool grid = !random && kTopologies[selection - 1] == GraphTopology::kGrid;
+        vertices_->Enable(!grid);
+        edges_->Enable(random);
+        rows_->Enable(grid);
+        columns_->Enable(grid);
+    }
+
     void Generate() {
         const EdgeOrder orders[] = {EdgeOrder::kRandom, EdgeOrder::kAscending, EdgeOrder::kDescending};
         try {
             wxBusyCursor busy;
-            Graph<double> graph = GenerateGraph(vertices_->GetValue(), edges_->GetValue(), minWeight_->GetValue(),
-                                                maxWeight_->GetValue(), orders[order_->GetSelection()],
-                                                seed_->GetValue());
+            int selection = topology_->GetSelection();
+            int minWeight = minWeight_->GetValue();
+            int maxWeight = maxWeight_->GetValue();
+            EdgeOrder order = orders[order_->GetSelection()];
+            unsigned seed = seed_->GetValue();
+            Graph<double> graph;
+            if (selection == kRandomTopology) {
+                graph = GenerateGraph(vertices_->GetValue(), edges_->GetValue(), minWeight, maxWeight, order, seed);
+            } else {
+                GraphTopology topology = kTopologies[selection - 1];
+                int verticesOrRows = topology == GraphTopology::kGrid ? rows_->GetValue() : vertices_->GetValue();
+                graph = GenerateTopologyGraph(topology, verticesOrRows, columns_->GetValue(),
+                                              minWeight, maxWeight, order, seed);
+            }
             text_->SetValue(ToWx(GraphToText(graph)));
         } catch (const std::exception& error) {
             wxMessageBox(ToWx(error.what()), L"Ошибка", wxICON_ERROR);
@@ -391,8 +429,11 @@ private:
     }
 
     wxTextCtrl* text_;
+    wxChoice* topology_;
     wxSpinCtrl* vertices_;
     wxSpinCtrl* edges_;
+    wxSpinCtrl* rows_;
+    wxSpinCtrl* columns_;
     wxSpinCtrl* minWeight_;
     wxSpinCtrl* maxWeight_;
     wxChoice* order_;

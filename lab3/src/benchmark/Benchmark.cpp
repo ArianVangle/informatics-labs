@@ -4,9 +4,32 @@
 #include <chrono>
 #include <fstream>
 #include <iomanip>
+#include <limits>
 #include <random>
 #include <stdexcept>
 #include <utility>
+
+namespace {
+
+void CheckWeightRange(int minWeight, int maxWeight) {
+    if (minWeight > maxWeight) {
+        throw std::invalid_argument("минимальный вес больше максимального");
+    }
+}
+
+void OrderEdges(DynamicArray<Edge<double>>& edges, EdgeOrder order) {
+    if (order == EdgeOrder::kRandom || edges.IsEmpty()) {
+        return;
+    }
+    Edge<double>* begin = &edges[0];
+    Edge<double>* end = begin + edges.GetLength();
+    std::sort(begin, end, [](const Edge<double>& a, const Edge<double>& b) { return a.weight < b.weight; });
+    if (order == EdgeOrder::kDescending) {
+        std::reverse(begin, end);
+    }
+}
+
+}
 
 DynamicArray<Edge<double>> GenerateEdges(int vertexCount, size_t edgeCount, int minWeight, int maxWeight,
                                          EdgeOrder order, unsigned seed) {
@@ -16,9 +39,7 @@ DynamicArray<Edge<double>> GenerateEdges(int vertexCount, size_t edgeCount, int 
     if (edgeCount > 0 && vertexCount < 2) {
         throw std::invalid_argument("для ребер нужно хотя бы 2 вершины");
     }
-    if (minWeight > maxWeight) {
-        throw std::invalid_argument("минимальный вес больше максимального");
-    }
+    CheckWeightRange(minWeight, maxWeight);
     std::mt19937 random(seed);
     std::uniform_int_distribution<int> vertex(0, std::max(vertexCount - 1, 0));
     std::uniform_int_distribution<int> weight(minWeight, maxWeight);
@@ -31,14 +52,7 @@ DynamicArray<Edge<double>> GenerateEdges(int vertexCount, size_t edgeCount, int 
         }
         edges.Append(Edge<double>{from, to, static_cast<double>(weight(random))});
     }
-    if (order != EdgeOrder::kRandom && !edges.IsEmpty()) {
-        Edge<double>* begin = &edges[0];
-        Edge<double>* end = begin + edges.GetLength();
-        std::sort(begin, end, [](const Edge<double>& a, const Edge<double>& b) { return a.weight < b.weight; });
-        if (order == EdgeOrder::kDescending) {
-            std::reverse(begin, end);
-        }
-    }
+    OrderEdges(edges, order);
     return edges;
 }
 
@@ -53,6 +67,56 @@ Graph<double> MakeGraph(int vertexCount, const DynamicArray<Edge<double>>& edges
 Graph<double> GenerateGraph(int vertexCount, size_t edgeCount, int minWeight, int maxWeight, EdgeOrder order,
                             unsigned seed) {
     return MakeGraph(vertexCount, GenerateEdges(vertexCount, edgeCount, minWeight, maxWeight, order, seed));
+}
+
+Graph<double> GenerateTopologyGraph(GraphTopology topology, int verticesOrRows, int columns,
+                                   int minWeight, int maxWeight, EdgeOrder order, unsigned seed) {
+    CheckWeightRange(minWeight, maxWeight);
+    int vertexCount = verticesOrRows;
+    if (topology == GraphTopology::kGrid) {
+        if (verticesOrRows < 1 || columns < 1) {
+            throw std::invalid_argument("в решётке должна быть хотя бы одна строка и один столбец");
+        }
+        if (verticesOrRows > std::numeric_limits<int>::max() / columns) {
+            throw std::invalid_argument("слишком много вершин в решётке");
+        }
+        vertexCount = verticesOrRows * columns;
+    } else if (topology == GraphTopology::kCycle && vertexCount < 3) {
+        throw std::invalid_argument("для цикла нужно хотя бы 3 вершины");
+    } else if (vertexCount < 1) {
+        throw std::invalid_argument("для цепочки нужна хотя бы одна вершина");
+    }
+
+    std::mt19937 random(seed);
+    std::uniform_int_distribution<int> weight(minWeight, maxWeight);
+    DynamicArray<Edge<double>> edges;
+    auto addEdge = [&](int from, int to) {
+        edges.Append(Edge<double>{from, to, static_cast<double>(weight(random))});
+    };
+
+    if (topology == GraphTopology::kGrid) {
+        for (int v = 0; v < vertexCount; ++v) {
+            if (v % columns < columns - 1) {
+                addEdge(v, v + 1);
+            }
+            if (v < vertexCount - columns) {
+                addEdge(v, v + columns);
+            }
+        }
+    } else {
+        for (int v = 1; v < vertexCount; ++v) {
+            addEdge(v - 1, v);
+        }
+        if (topology == GraphTopology::kCycle) {
+            addEdge(vertexCount - 1, 0);
+        }
+    }
+    if (order == EdgeOrder::kRandom && edges.GetLength() > 1) {
+        std::shuffle(&edges[0], &edges[0] + edges.GetLength(), random);
+    } else {
+        OrderEdges(edges, order);
+    }
+    return MakeGraph(vertexCount, edges);
 }
 
 TimedForest RunTimed(const SpanningAlgorithm<double>& algorithm, const Graph<double>& graph) {
