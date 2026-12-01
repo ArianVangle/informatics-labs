@@ -31,5 +31,6 @@ void RunGraphTests();
 void RunComponentsTests();
 void RunSpanningTests();
 void RunTopologyTests();
+void RunDeliveryTests();
 
 void RunAllTests();

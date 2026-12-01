@@ -1,10 +1,10 @@
 #include "../src/algorithms/Components.hpp"
 #include "../src/benchmark/Benchmark.hpp"
 #include "../src/graph/GraphText.hpp"
+#include "../../lab1/src/collections/BinaryTree.hpp"
 #include "Tests.hpp"
 
 #include <limits>
-#include <set>
 #include <utility>
 
 namespace {
@@ -45,14 +45,18 @@ void TestCycle() {
 void TestGrid() {
     Graph<double> graph = GenerateTopologyGraph(GraphTopology::kGrid, 2, 3, -4, 6, EdgeOrder::kDescending, 17);
     assert(graph.GetVertexCount() == 6 && graph.GetEdgeCount() == 7);
-    std::set<std::pair<int, int>> expected = {{0, 1}, {0, 3}, {1, 2}, {1, 4}, {2, 5}, {3, 4}, {4, 5}};
+    Set<std::pair<int, int>> expected;
+    const std::pair<int, int> gridEdges[] = {{0, 1}, {0, 3}, {1, 2}, {1, 4}, {2, 5}, {3, 4}, {4, 5}};
+    for (const auto& endpoints : gridEdges) {
+        expected.Insert(endpoints);
+    }
     for (size_t i = 0; i < graph.GetEdgeCount(); ++i) {
         const auto& edge = graph.GetEdge(i);
-        assert(expected.erase({edge.from, edge.to}) == 1);
+        assert(expected.Remove({edge.from, edge.to}));
         assert(edge.weight >= -4 && edge.weight <= 6);
         assert(i == 0 || graph.GetEdge(i - 1).weight >= edge.weight);
     }
-    assert(expected.empty());
+    assert(expected.IsEmpty());
     assert(FindComponents(graph).count == 1);
     const auto randomGrid = GenerateTopologyGraph(GraphTopology::kGrid, 2, 3, -4, 6, EdgeOrder::kRandom, 17);
     assert(GraphToText(randomGrid) == GraphToText(

@@ -1,12 +1,16 @@
 #include "Gui.hpp"
 
+#include <wx/dcbuffer.h>
 #include <wx/notebook.h>
+#include <wx/scrolwin.h>
 #include <wx/spinctrl.h>
 #include <wx/wx.h>
 
+#include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <iomanip>
+#include <iterator>
 #include <numbers>
 #include <sstream>
 #include <string>
@@ -14,11 +18,14 @@
 #include "../algorithms/Components.hpp"
 #include "../algorithms/SpanningForest.hpp"
 #include "../benchmark/Benchmark.hpp"
+#include "../graph/DeliveryNetwork.hpp"
 #include "../graph/GraphText.hpp"
 
 namespace {
 
 const int kDrawLimit = 60;
+const int kVertexRadius = 14;
+const int kDrawingMargin = 40;
 const size_t kWeightLimit = 150;
 const size_t kShowLimit = 2000;
 const int kRandomTopology = 0;
@@ -62,23 +69,93 @@ class GraphView : public wxPanel {
 public:
     explicit GraphView(wxWindow* parent) : wxPanel(parent) {
         SetBackgroundColour(*wxWHITE);
+        SetBackgroundStyle(wxBG_STYLE_PAINT);
         Bind(wxEVT_PAINT, [this](wxPaintEvent&) { Paint(); });
         Bind(wxEVT_SIZE, [this](wxSizeEvent& event) {
-            Refresh();
+            if (manuallyPlaced_) {
+                for (size_t v = 0; v < points_.GetLength(); ++v) {
+                    points_[v] = KeepInView(points_[v]);
+                }
+                Refresh();
+            } else {
+                ResetPositions();
+            }
             event.Skip();
         });
+        Bind(wxEVT_LEFT_DOWN, [this](wxMouseEvent& event) { StartDrag(event.GetPosition()); });
+        Bind(wxEVT_MOTION, [this](wxMouseEvent& event) {
+            if (draggedVertex_ >= 0 && event.LeftIsDown()) {
+                points_[draggedVertex_] = KeepInView(event.GetPosition() - dragOffset_);
+                manuallyPlaced_ = true;
+                Refresh(false);
+            }
+        });
+        Bind(wxEVT_LEFT_UP, [this](wxMouseEvent&) { StopDrag(); });
+        Bind(wxEVT_MOUSE_CAPTURE_LOST, [this](wxMouseCaptureLostEvent&) { draggedVertex_ = -1; });
     }
 
-    void SetData(const Graph<double>* graph, const Components* components, const SpanningForest<double>* forest) {
+    ~GraphView() override { StopDrag(); }
+
+    void SetData(const Graph<double>* graph, const Components* components, const SpanningForest<double>* forest,
+                 int gridColumns, int depot = -1) {
+        StopDrag();
+        bool sameDelivery = depot_ >= 0 && depot >= 0 && graph_ == graph &&
+                            points_.GetLength() == static_cast<size_t>(graph->GetVertexCount());
         graph_ = graph;
         components_ = components;
         forest_ = forest;
-        Refresh();
+        gridColumns_ = gridColumns;
+        depot_ = depot;
+        if (sameDelivery) {
+            Refresh(false);
+            return;
+        }
+        manuallyPlaced_ = false;
+        ResetPositions();
     }
 
 private:
+    void ResetPositions() {
+        int count = graph_ == nullptr ? 0 : graph_->GetVertexCount();
+        points_ = count > 0 && count <= kDrawLimit ? Place(count) : DynamicArray<wxPoint>();
+        Refresh(false);
+    }
+
+    void StartDrag(const wxPoint& mouse) {
+        for (int v = static_cast<int>(points_.GetLength()) - 1; v >= 0; --v) {
+            wxPoint offset = mouse - points_[v];
+            if (std::hypot(offset.x, offset.y) <= kVertexRadius) {
+                draggedVertex_ = v;
+                dragOffset_ = offset;
+                if (!HasCapture()) {
+                    CaptureMouse();
+                }
+                return;
+            }
+        }
+    }
+
+    void StopDrag() {
+        draggedVertex_ = -1;
+        if (HasCapture()) {
+            ReleaseMouse();
+        }
+    }
+
+    wxPoint KeepInView(wxPoint point) const {
+        wxSize size = GetClientSize();
+        const int inset = kVertexRadius + 1;
+        const int marginX = std::min(inset, size.x / 2);
+        const int marginY = std::min(inset, size.y / 2);
+        point.x = std::clamp(point.x, marginX, size.x - marginX);
+        point.y = std::clamp(point.y, marginY, size.y - marginY);
+        return point;
+    }
+
     void Paint() {
-        wxPaintDC dc(this);
+        wxAutoBufferedPaintDC dc(this);
+        dc.SetBackground(*wxWHITE_BRUSH);
+        dc.Clear();
         int count = graph_ == nullptr ? 0 : graph_->GetVertexCount();
         if (count == 0) {
             dc.DrawText(L"Граф пуст", 10, 10);
@@ -89,21 +166,76 @@ private:
                              " вершин. Результат — на вкладке «Результат»."), 10, 10);
             return;
         }
-        DynamicArray<wxPoint> points = Place(count);
-        DrawEdges(dc, points);
-        DrawVertices(dc, points);
+        DrawEdges(dc, points_);
+        DrawVertices(dc, points_);
     }
 
     DynamicArray<wxPoint> Place(int count) const {
         wxSize size = GetClientSize();
-        double radius = std::min(size.x, size.y) / 2.0 - 40;
         DynamicArray<wxPoint> points;
+        if (gridColumns_ > 0) {
+            int rows = count / gridColumns_;
+            double width = std::max(0, size.x - 2 * kDrawingMargin);
+            double height = std::max(0, size.y - 2 * kDrawingMargin);
+            double step = gridColumns_ > 1 ? width / (gridColumns_ - 1) : height / std::max(1, rows - 1);
+            if (rows > 1) {
+                step = std::min(step, height / (rows - 1));
+            }
+            double left = (size.x - step * (gridColumns_ - 1)) / 2.0;
+            double top = (size.y - step * (rows - 1)) / 2.0;
+            for (int v = 0; v < count; ++v) {
+                points.Append(wxPoint(static_cast<int>(left + (v % gridColumns_) * step),
+                                      static_cast<int>(top + (v / gridColumns_) * step)));
+            }
+            return points;
+        }
+        double radius = std::max(0.0, std::min(size.x, size.y) / 2.0 - kDrawingMargin);
+        if (count == 1) {
+            radius = 0;
+        }
         for (int v = 0; v < count; ++v) {
             double angle = 2 * std::numbers::pi * v / count - std::numbers::pi / 2;
             points.Append(wxPoint(static_cast<int>(size.x / 2.0 + radius * std::cos(angle)),
                                   static_cast<int>(size.y / 2.0 + radius * std::sin(angle))));
         }
         return points;
+    }
+
+    void DrawWeight(wxDC& dc, const wxString& text, const wxPoint& start, const wxPoint& end,
+                    DynamicArray<wxRect>& occupied) const {
+        const wxSize extent = dc.GetTextExtent(text);
+        const wxSize size = GetClientSize();
+        const wxRect bounds(0, 0, size.x, size.y);
+        const int dx = end.x - start.x;
+        const int dy = end.y - start.y;
+        const double length = std::hypot(dx, dy);
+        if (length == 0) {
+            return;
+        }
+        const double fractions[] = {0.5, 0.38, 0.62, 0.26, 0.74};
+        const int offsets[] = {0, 12, -12, 22, -22};
+        for (int offset : offsets) {
+            for (double fraction : fractions) {
+                int x = static_cast<int>(start.x + fraction * dx - offset * dy / length) - extent.x / 2;
+                int y = static_cast<int>(start.y + fraction * dy + offset * dx / length) - extent.y / 2;
+                wxRect label(x - 2, y - 2, extent.x + 4, extent.y + 4);
+                if (!bounds.Contains(label)) {
+                    continue;
+                }
+                bool overlaps = false;
+                for (size_t i = 0; i < occupied.GetLength(); ++i) {
+                    if (occupied[i].Intersects(label)) {
+                        overlaps = true;
+                        break;
+                    }
+                }
+                if (!overlaps) {
+                    dc.DrawText(text, x, y);
+                    occupied.Append(label);
+                    return;
+                }
+            }
+        }
     }
 
     void DrawEdges(wxDC& dc, const DynamicArray<wxPoint>& points) const {
@@ -116,8 +248,6 @@ private:
         }
         const wxColour forestColour(214, 69, 46);
         const wxColour otherColour(190, 190, 190);
-        dc.SetBackgroundMode(wxBRUSHSTYLE_SOLID);
-        dc.SetTextBackground(*wxWHITE);
         for (int pass = 0; pass < 2; ++pass) {
             for (size_t i = 0; i < graph_->GetEdgeCount(); ++i) {
                 if (inForest[i] != (pass == 1)) {
@@ -126,13 +256,26 @@ private:
                 const Edge<double>& edge = graph_->GetEdge(i);
                 dc.SetPen(wxPen(inForest[i] ? forestColour : otherColour, inForest[i] ? 3 : 1));
                 dc.DrawLine(points[edge.from], points[edge.to]);
-                if (graph_->GetEdgeCount() <= kWeightLimit) {
-                    wxString weight = ToWx(Str(edge.weight));
-                    wxSize extent = dc.GetTextExtent(weight);
-                    dc.SetTextForeground(inForest[i] ? forestColour : wxColour(120, 120, 120));
-                    dc.DrawText(weight, (points[edge.from].x + points[edge.to].x - extent.x) / 2,
-                                (points[edge.from].y + points[edge.to].y - extent.y) / 2);
+            }
+        }
+        if (graph_->GetEdgeCount() > kWeightLimit) {
+            return;
+        }
+        DynamicArray<wxRect> occupied;
+        for (size_t v = 0; v < points.GetLength(); ++v) {
+            occupied.Append(wxRect(points[v].x - kVertexRadius, points[v].y - kVertexRadius,
+                                   2 * kVertexRadius + 1, 2 * kVertexRadius + 1));
+        }
+        dc.SetBackgroundMode(wxBRUSHSTYLE_SOLID);
+        dc.SetTextBackground(*wxWHITE);
+        for (int pass = 1; pass >= 0; --pass) {
+            for (size_t i = 0; i < graph_->GetEdgeCount(); ++i) {
+                if (inForest[i] != (pass == 1)) {
+                    continue;
                 }
+                const Edge<double>& edge = graph_->GetEdge(i);
+                dc.SetTextForeground(inForest[i] ? forestColour : wxColour(120, 120, 120));
+                DrawWeight(dc, ToWx(Str(edge.weight)), points[edge.from], points[edge.to], occupied);
             }
         }
     }
@@ -144,8 +287,14 @@ private:
         dc.SetPen(*wxBLACK_PEN);
         dc.SetTextForeground(*wxBLACK);
         for (size_t v = 0; v < points.GetLength(); ++v) {
-            dc.SetBrush(wxBrush(palette[components_->componentOf[v] % 8]));
-            dc.DrawCircle(points[v], 14);
+            if (depot_ >= 0) {
+                bool reachable = components_->componentOf[v] == components_->componentOf[depot_];
+                dc.SetBrush(wxBrush(reachable ? wxColour(173, 216, 230) : wxColour(225, 225, 225)));
+                dc.SetPen(wxPen(*wxBLACK, static_cast<int>(v) == depot_ ? 3 : 1));
+            } else {
+                dc.SetBrush(wxBrush(palette[components_->componentOf[v] % 8]));
+            }
+            dc.DrawCircle(points[v], kVertexRadius);
             wxString label = wxString::Format("%zu", v);
             wxSize extent = dc.GetTextExtent(label);
             dc.DrawText(label, points[v].x - extent.x / 2, points[v].y - extent.y / 2);
@@ -155,6 +304,129 @@ private:
     const Graph<double>* graph_ = nullptr;
     const Components* components_ = nullptr;
     const SpanningForest<double>* forest_ = nullptr;
+    DynamicArray<wxPoint> points_;
+    int gridColumns_ = 0;
+    int depot_ = -1;
+    int draggedVertex_ = -1;
+    wxPoint dragOffset_;
+    bool manuallyPlaced_ = false;
+};
+
+class DeliveryPage : public wxPanel {
+public:
+    explicit DeliveryPage(wxWindow* parent) : wxPanel(parent) {
+        auto* columns = new wxBoxSizer(wxHORIZONTAL);
+        auto* controls = new wxScrolledWindow(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxVSCROLL);
+        controls->SetScrollRate(0, 12);
+        auto* inputs = new wxBoxSizer(wxVERTICAL);
+
+        inputs->Add(new wxStaticText(controls, wxID_ANY, L"Склад отправления"), 0, wxBOTTOM, 4);
+        depot_ = new wxChoice(controls, wxID_ANY);
+        depot_->Append(ToWx(delivery::pointNames[0]));
+        depot_->Append(ToWx(delivery::pointNames[3]));
+        depot_->SetSelection(0);
+        inputs->Add(depot_, 0, wxEXPAND | wxBOTTOM, 10);
+
+        inputs->Add(new wxStaticText(controls, wxID_ANY, L"Алгоритм остова"), 0, wxBOTTOM, 4);
+        algorithm_ = new wxChoice(controls, wxID_ANY);
+        for (const auto& algorithm : kSpanningAlgorithms<double>) {
+            algorithm_->Append(ToWx(algorithm.name));
+        }
+        algorithm_->SetSelection(0);
+        inputs->Add(algorithm_, 0, wxEXPAND | wxBOTTOM, 10);
+
+        auto* links = new wxStaticBoxSizer(wxVERTICAL, controls, L"Прямые переезды");
+        auto* hint = new wxStaticText(links->GetStaticBox(), wxID_ANY,
+                                     L"Обе галочки разрешают переезд в обе стороны. Вес указан в усл. ед.");
+        hint->Wrap(245);
+        links->Add(hint, 0, wxBOTTOM, 8);
+        auto* endpoints = new wxFlexGridSizer(3, 5, 6);
+        for (const auto& link : delivery::links) {
+            fromAllowed_.Append(AddPermission(links->GetStaticBox(), endpoints, link.from));
+            endpoints->Add(new wxStaticText(links->GetStaticBox(), wxID_ANY, ToWx(Str(link.weight))),
+                           0, wxALIGN_CENTER);
+            toAllowed_.Append(AddPermission(links->GetStaticBox(), endpoints, link.to));
+        }
+        fromAllowed_[2]->SetValue(false);
+        links->Add(endpoints);
+        inputs->Add(links, 0, wxEXPAND);
+        controls->SetSizer(inputs);
+        controls->SetMinSize(wxSize(inputs->GetMinSize().x + FromDIP(24), -1));
+        controls->FitInside();
+        columns->Add(controls, 0, wxEXPAND | wxALL, 8);
+
+        auto* output = new wxBoxSizer(wxVERTICAL);
+        auto* legend = new wxStaticText(this, wxID_ANY,
+                                       L"Жирный контур — склад.\nСерые вершины недоступны. Красные рёбра — остов.");
+        output->Add(legend, 0, wxEXPAND | wxBOTTOM, 5);
+        view_ = new GraphView(this);
+        output->Add(view_, 2, wxEXPAND | wxBOTTOM, 5);
+        result_ = new wxTextCtrl(this, wxID_ANY, "", wxDefaultPosition, wxDefaultSize, wxTE_MULTILINE | wxTE_READONLY);
+        output->Add(result_, 1, wxEXPAND);
+        columns->Add(output, 1, wxEXPAND | wxALL, 8);
+        SetSizer(columns);
+
+        depot_->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) { Build(); });
+        algorithm_->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) { Build(); });
+        Build();
+    }
+
+private:
+    wxCheckBox* AddPermission(wxWindow* parent, wxSizer* sizer, int vertex) {
+        auto* box = new wxCheckBox(parent, wxID_ANY,
+                                   wxString::Format("%d ", vertex) + ToWx(delivery::pointNames[vertex]));
+        box->SetValue(true);
+        box->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) { Build(); });
+        sizer->Add(box, 0, wxALIGN_CENTER_VERTICAL);
+        return box;
+    }
+
+    void Build() {
+        delivery::Permissions permissions{};
+        for (size_t i = 0; i < std::size(permissions); ++i) {
+            permissions[i] = {fromAllowed_[i]->GetValue(), toAllowed_[i]->GetValue()};
+        }
+        int depot = depot_->GetSelection() == 0 ? 0 : 3;
+        graph_ = delivery::BuildNetwork(permissions);
+        components_ = FindComponents(graph_);
+        const auto& algorithm = kSpanningAlgorithms<double>[algorithm_->GetSelection()];
+        forest_ = algorithm.run(graph_);
+        view_->SetData(&graph_, &components_, &forest_, 2, depot);
+
+        std::ostringstream out;
+        out << "Точки сети\n";
+        int depotComponent = components_.componentOf[depot];
+        for (int v = 0; v < graph_.GetVertexCount(); ++v) {
+            out << v << "  " << delivery::pointNames[v];
+            if (v == depot) {
+                out << " — отправление";
+            } else if (components_.componentOf[v] != depotComponent) {
+                out << " — недоступна со склада";
+            }
+            out << '\n';
+        }
+
+        double depotCost = 0;
+        for (size_t i = 0; i < forest_.edges.GetLength(); ++i) {
+            const auto& edge = graph_.GetEdge(forest_.edges[i]);
+            if (components_.componentOf[edge.from] == depotComponent) {
+                depotCost += edge.weight;
+            }
+        }
+        out << "\nСтоимость остовного леса: " << forest_.totalWeight << " усл. ед."
+            << "\nСтоимость сети в компоненте склада: " << depotCost << " усл. ед.";
+        result_->ChangeValue(ToWx(out.str()));
+    }
+
+    wxChoice* depot_;
+    wxChoice* algorithm_;
+    DynamicArray<wxCheckBox*> fromAllowed_;
+    DynamicArray<wxCheckBox*> toAllowed_;
+    GraphView* view_;
+    wxTextCtrl* result_;
+    Graph<double> graph_;
+    Components components_;
+    SpanningForest<double> forest_;
 };
 
 class MainFrame : public wxFrame {
@@ -196,6 +468,7 @@ private:
         auto* column = new wxBoxSizer(wxVERTICAL);
         column->Add(new wxStaticText(parent, wxID_ANY, L"Граф: первая строка — число вершин, далее «вершина вершина вес»"));
         text_ = new wxTextCtrl(parent, wxID_ANY, "", wxDefaultPosition, wxDefaultSize, wxTE_MULTILINE);
+        text_->Bind(wxEVT_TEXT, [this](wxCommandEvent&) { generatedGridColumns_ = 0; });
         text_->SetFont(wxFontInfo(10).Family(wxFONTFAMILY_TELETYPE));
         column->Add(text_, 1, wxEXPAND | wxTOP | wxBOTTOM, 4);
 
@@ -273,6 +546,7 @@ private:
         compareColumn->Add(compare_, 1, wxEXPAND);
         comparePage->SetSizer(compareColumn);
         tabs->AddPage(comparePage, L"Сравнение");
+        tabs->AddPage(new DeliveryPage(tabs), L"Доставка");
 
         auto* column = new wxBoxSizer(wxVERTICAL);
         column->Add(tabs, 1, wxEXPAND);
@@ -294,7 +568,7 @@ private:
         components_ = FindComponents(graph_);
         TimedForest result = RunTimed(CurrentAlgorithm(), graph_);
         forest_ = std::move(result.forest);
-        view_->SetData(&graph_, &components_, &forest_);
+        view_->SetData(&graph_, &components_, &forest_, generatedGridColumns_);
         ShowResult(result.ms);
         SetStatusText(ToWx("вершин: " + std::to_string(graph_.GetVertexCount()) +
                            ", ребер: " + std::to_string(graph_.GetEdgeCount()) +
@@ -339,7 +613,8 @@ private:
         std::ifstream file(FromWx(dialog.GetPath()));
         std::ostringstream content;
         content << file.rdbuf();
-        text_->SetValue(ToWx(content.str()));
+        text_->ChangeValue(ToWx(content.str()));
+        generatedGridColumns_ = 0;
         Build();
     }
 
@@ -363,6 +638,7 @@ private:
             EdgeOrder order = orders[order_->GetSelection()];
             unsigned seed = seed_->GetValue();
             Graph<double> graph;
+            int gridColumns = 0;
             if (selection == kRandomTopology) {
                 graph = GenerateGraph(vertices_->GetValue(), edges_->GetValue(), minWeight, maxWeight, order, seed);
             } else {
@@ -370,8 +646,12 @@ private:
                 int verticesOrRows = topology == GraphTopology::kGrid ? rows_->GetValue() : vertices_->GetValue();
                 graph = GenerateTopologyGraph(topology, verticesOrRows, columns_->GetValue(),
                                               minWeight, maxWeight, order, seed);
+                if (topology == GraphTopology::kGrid) {
+                    gridColumns = columns_->GetValue();
+                }
             }
-            text_->SetValue(ToWx(GraphToText(graph)));
+            text_->ChangeValue(ToWx(GraphToText(graph)));
+            generatedGridColumns_ = gridColumns;
         } catch (const std::exception& error) {
             wxMessageBox(ToWx(error.what()), L"Ошибка", wxICON_ERROR);
             return;
@@ -446,6 +726,7 @@ private:
     Graph<double> graph_;
     Components components_;
     SpanningForest<double> forest_;
+    int generatedGridColumns_ = 0;
 };
 
 }

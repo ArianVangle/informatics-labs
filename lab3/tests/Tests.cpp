@@ -18,5 +18,6 @@ void RunAllTests() {
     RunComponentsTests();
     RunSpanningTests();
     RunTopologyTests();
+    RunDeliveryTests();
     std::cout << "\nВсе тесты пройдены: " << testsPassed << std::endl;
 }
