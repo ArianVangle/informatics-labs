@@ -57,10 +57,11 @@ void TestLongWord() {
     Layout layout = MakeLayout("ab abcdefgh c", 6, 3);
     assert(layout.lines.GetLength() == 5);
     assert(layout.lines[1] == "abc" && layout.lines[2] == "def" && layout.lines[3] == "gh");
+    assert(layout.linePages[1] == 2 && layout.linePages[2] == 2 && layout.linePages[3] == 3);
     assert(layout.words.GetLength() == 4);
     assert(layout.words[0] == "ab" && layout.wordPages[0] == 1);
-    assert(layout.words[1] == "abcdef" && layout.wordPages[1] == 2);
-    assert(layout.words[2] == "gh" && layout.wordPages[2] == 3);
+    assert(layout.words[1] == "abcdefgh" && layout.wordPages[1] == 2);
+    assert(layout.words[2] == "abcdefgh" && layout.wordPages[2] == 3);
     assert(layout.words[3] == "c" && layout.wordPages[3] == 3);
 }
 

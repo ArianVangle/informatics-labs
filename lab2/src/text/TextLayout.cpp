@@ -38,7 +38,7 @@ size_t SkipSymbols(const std::string& text, size_t start, size_t count) {
 }
 
 struct Piece {
-    std::string text;
+    std::string sourceWord;
     bool continuesWord = false;
 };
 
@@ -51,7 +51,7 @@ public:
         bool continuesWord = false;
         while (start < word.size()) {
             size_t end = SkipSymbols(word, start, width_);
-            AddPiece(word.substr(start, end - start), continuesWord);
+            AddPiece(word.substr(start, end - start), word, continuesWord);
             start = end;
             continuesWord = true;
         }
@@ -69,15 +69,17 @@ public:
         pageUsed_ += lineLength_;
         layout_.lines.Append(std::move(line_));
         layout_.linePages.Append(layout_.pageCount);
-        
         for (size_t i = 0; i < pieces_.GetLength(); ++i) {
-            bool samePage = !layout_.words.IsEmpty() && layout_.wordPages.Last() == layout_.pageCount;
-            if (pieces_[i].continuesWord && samePage) {
-                layout_.words.Last() += pieces_[i].text;
+            Piece& piece = pieces_[i];
+            if (piece.continuesWord) {
+                if (layout_.wordPages.Last() == layout_.pageCount) {
+                    continue;
+                }
+                layout_.words.Append(layout_.words.Last());
             } else {
-                layout_.words.Append(std::move(pieces_[i].text));
-                layout_.wordPages.Append(layout_.pageCount);
+                layout_.words.Append(std::move(piece.sourceWord));
             }
+            layout_.wordPages.Append(layout_.pageCount);
         }
         pieces_ = DynamicArray<Piece>();
         line_.clear();
@@ -87,7 +89,7 @@ public:
     Layout Take() { return std::move(layout_); }
 
 private:
-    void AddPiece(std::string piece, bool continuesWord) {
+    void AddPiece(const std::string& piece, const std::string& word, bool continuesWord) {
         size_t length = TextLength(piece);
         if (!line_.empty() && lineLength_ + 1 + length > width_) {
             EndLine();
@@ -98,7 +100,7 @@ private:
         }
         line_ += piece;
         lineLength_ += length;
-        pieces_.Append(Piece{std::move(piece), continuesWord});
+        pieces_.Append(Piece{continuesWord ? std::string{} : word, continuesWord});
     }
 
     size_t pageSize_;

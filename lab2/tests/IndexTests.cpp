@@ -23,6 +23,18 @@ void TestTreeIndex() { CheckSmallIndex<TreeIndex>(); }
 
 void TestHashIndex() { CheckSmallIndex<HashIndex>(); }
 
+void TestLongWordIndex() {
+    Layout layout = MakeLayout("«АБВГДЕЖ»", 4, 2);
+    assert(layout.pageCount == 3);
+    TreeIndex tree;
+    HashIndex hash;
+    for (Index* index : {static_cast<Index*>(&tree), static_cast<Index*>(&hash)}) {
+        BuildIndex(layout, *index);
+        assert(index->GetCount() == 1);
+        assert(PagesText(*index->Get("абвгдеж")) == "1, 2, 3");
+    }
+}
+
 void TestEmptyIndex() {
     TreeIndex tree;
     HashIndex hash;
@@ -77,6 +89,7 @@ void RunIndexTests() {
     std::cout << "Алфавитный указатель\n";
     RunTest("AVL-дерево: страницы по возрастанию без повторов", TestTreeIndex);
     RunTest("хеш-таблица: страницы по возрастанию без повторов", TestHashIndex);
+    RunTest("длинное слово: один ключ и все страницы", TestLongWordIndex);
     RunTest("пустой текст и знаки препинания", TestEmptyIndex);
     RunTest("нормализация слова", TestNormalize);
     RunTest("дерево и хеш-таблица дают один указатель", TestSameResult);
